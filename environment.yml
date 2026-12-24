@@ -1,0 +1,8 @@
+name: agent-c
+channels:
+  - https://repo.anaconda.com/pkgs/main
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - .

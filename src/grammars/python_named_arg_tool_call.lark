@@ -1,0 +1,41 @@
+?start: fn_start fn_name "(" fn_args ")" fn_end
+
+fn_start: "<tool_call>"
+
+fn_end: "</tool_call>"
+
+fn_name: identifier
+
+fn_args: (fn_arg ("," fn_arg)*)?
+
+fn_arg: fn_arg_name "=" fn_arg_val
+
+fn_arg_name: identifier
+
+fn_arg_val: value
+
+?value:
+| UNESCAPED_STRING
+| SIGNED_NUMBER      -> number
+| "true"             -> true
+| "false"            -> false
+| "null"             -> null
+
+
+identifier:  /[a-zA-Z_]([a-zA-Z0-9_])*/
+UNESCAPED_STRING: /\"[^"]*\"/
+
+DIGIT: "0".."9"
+HEXDIGIT: "a".."f"|"A".."F"|DIGIT
+INT: DIGIT+
+SIGNED_INT: ["+"|"-"] INT
+DECIMAL: INT "." INT? | "." INT
+
+
+_EXP: ("e"|"E") SIGNED_INT
+FLOAT: INT _EXP | DECIMAL _EXP?
+NUMBER: FLOAT | INT
+SIGNED_NUMBER: ["+"|"-"] NUMBER
+WS: /[ \t\f\r\n]/+
+
+%ignore WS

@@ -127,8 +127,16 @@ celerybeat.pid
 # SageMath parsed files
 *.sage.py
 
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+
 # Environments
 .env
+.env.*
+!.env.example
 .venv
 env/
 venv/

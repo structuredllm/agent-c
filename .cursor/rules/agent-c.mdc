@@ -1,0 +1,16 @@
+---
+description: Agent-C checker, temporal policy, and τ² tool-call integration rules
+globs: "src/checker/**/*.py,src/tests/**/*.py,benchmarks/tau2-bench/src/tau2/agent/agentc.py,benchmarks/tau2-bench/src/tau2/agent/agentc_spec/*.py"
+alwaysApply: false
+---
+
+# Agent-C
+
+Consult `llms-full.txt` for runnable policies and the observation rules.
+
+- Import `AgentCChecker` from `agent_c`. Edit the implementation in `src/checker/`, not a benchmark-local copy.
+- Use `before(protected(id=x), True, prerequisite(id=y), x == y)` for prerequisites. Bind each variable once; compare IDs explicitly. `just_before` requires adjacency.
+- Supply all relevant state results, including false results, from the same pre-execution snapshot. The application resolves historical arguments; the checker does not query the database.
+- Never use `check()` as a dry run. A successful call already commits. Execute the identical arguments once and register required string outputs with `add_output_constr` before checking the next call.
+- Test rejection without trace advancement. For future obligations, check termination both before and after fulfillment. Only SAT permits a safe end.
+- Keep standalone tests in `src/tests/checker/` and τ² integration tests in `src/tests/benchmarks/tau2/`.

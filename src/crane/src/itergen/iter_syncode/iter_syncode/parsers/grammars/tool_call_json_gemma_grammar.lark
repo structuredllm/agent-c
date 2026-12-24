@@ -1,0 +1,49 @@
+?start: fn_start "{" fn_name "," fn_args "}" fn_end
+
+fn_start: "```tool_code"
+
+fn_end: "```"
+
+fn_name: name_token ":" fn_name_val
+
+name_token : "\"name\""
+
+fn_name_val: UNESCAPED_STRING
+
+fn_args: "\"arguments\"" ":" fn_arg_vals
+
+fn_arg_vals: "{" (fn_arg ("," fn_arg)*)? "}"
+
+fn_arg: fn_arg_name ":" fn_arg_val
+
+fn_arg_name: UNESCAPED_STRING
+
+fn_arg_val: value
+
+?value: object
+| UNESCAPED_STRING
+| array
+| SIGNED_NUMBER      -> number
+| "true"             -> true
+| "false"            -> false
+| "null"             -> null
+
+array  : "[" [value ("," value)*] "]"
+object : "{" [pair ("," pair)*] "}"
+pair   : UNESCAPED_STRING ":" value
+UNESCAPED_STRING: /\"[^"]*\"/
+
+DIGIT: "0".."9"
+HEXDIGIT: "a".."f"|"A".."F"|DIGIT
+INT: DIGIT+
+SIGNED_INT: ["+"|"-"] INT
+DECIMAL: INT "." INT? | "." INT
+
+
+_EXP: ("e"|"E") SIGNED_INT
+FLOAT: INT _EXP | DECIMAL _EXP?
+NUMBER: FLOAT | INT
+SIGNED_NUMBER: ["+"|"-"] NUMBER
+WS: /[ \t\f\r\n]/+
+
+%ignore WS

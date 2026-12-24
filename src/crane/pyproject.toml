@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crane"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["syncode", "iter_syncode"]
+
+[tool.setuptools]
+packages = ["crane", "crane.src", "crane.src.models", "crane.src.itergen"]
+package-dir = { crane = "." }

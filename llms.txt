@@ -1,0 +1,26 @@
+# Agent-C
+
+> Runtime enforcement of temporal constraints for tool-calling agents
+
+Agent-C is a Python library. Install the `agent-c` distribution with `python -m pip install .` from the repository root (Python 3.11+), then `from agent_c import AgentCChecker`. The checker requires Lark and Z3, not an LLM or a benchmark installation.
+
+Call `checker.check(event, observations)` once before executing a complete proposal. `True` commits it; `False` rejects it. The application supplies current state observations and records required tool results after execution. A committed prefix is not necessarily safe to end.
+
+## Start here
+
+- [API, DSL, and runnable examples](./llms-full.txt): How to write policies, enforce calls, supply evidence, and check termination.
+- [Agent-C skill](./.agents/skills/agent-c/SKILL.md): A workflow for translating a policy into a checker and testing it.
+- [Repository guide](./AGENTS.md): Source layout, development commands, and where instruction files belong.
+
+## Examples and tests
+
+- [Policy examples](./src/tests/checker/test_policy_examples.py): Matching prerequisites, outputs, and state to the right invocation.
+- [Temporal tests](./src/tests/checker/test_temporal.py): Ordering, adjacency, and future obligations.
+- [Enforceability tests](./src/tests/checker/test_enforceability.py): Which observations can be known at check time.
+- [τ² example agent](./benchmarks/tau2-bench/src/tau2/agent/agentc.py): Provider calls, constrained generation, state projections, and retries.
+- [Offline conversations](./src/tests/benchmarks/tau2/test_agentc_e2e.py): Scripted model responses with real domain tools and enforcement.
+
+## Optional
+
+- [GitHub Copilot instructions](./.github/copilot-instructions.md)
+- [Cursor project rule](./.cursor/rules/agent-c.mdc)

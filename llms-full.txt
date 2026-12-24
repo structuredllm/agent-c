@@ -1,0 +1,211 @@
+# Agent-C: Python and policy reference
+
+> Runtime enforcement of temporal constraints for tool-calling agents
+
+Agent-C checks a proposed tool invocation before it runs. It asks whether the trace including that invocation can still satisfy every registered policy. A successful check commits the invocation. It does not execute the tool, prove that the model will fulfill future obligations, or authorize a final response.
+
+The host application supplies the tool signatures, policy text, state observations and actual tool outputs. It owns all side effects. Use one checker per sequential session. Route every protected invocation through it, including retries and alternate tool names.
+
+## Install
+
+From the repository root, with Python 3.11 or newer:
+
+```sh
+python -m pip install .
+```
+
+The distribution is `agent-c`; the Python package is `agent_c`. The checker uses Lark and Z3. The checker does not require a model, API key, HTTP server, or τ² installation. Each Python example below runs independently after installation.
+
+## A prerequisite: check before execution
+
+Allow at most one payment attempt per invoice per session. The amount must be positive, and the immediately preceding tool call must have approved that exact invoice and amount. `just_before` names the protected call first.
+
+```python
+from agent_c import AgentCChecker
+
+checker = AgentCChecker(
+    {
+        "approve": {"invoice": "int", "amount": "int"},
+        "pay": {"invoice": "int", "amount": "int"},
+    },
+    [
+        "forall(pay(amount=n), n > 0)",
+        """
+        just_before(
+            pay(invoice=i, amount=n), True,
+            a:approve(invoice=j, amount=m),
+                i == j && n == m && output(a) == "approved"
+        )
+        """,
+        "~sequence(pay(invoice=i), True, pay(invoice=j), i == j)",
+    ],
+)
+approval = {"name": "approve", "arguments": {"invoice": 7, "amount": 20}}
+payment = {"name": "pay", "arguments": {"invoice": 7, "amount": 20}}
+
+
+def simulate_approval(result):
+    if checker.check(approval):
+        checker.add_output_constr(result, len(checker.trace) - 1)
+
+
+simulate_approval("denied")
+print(checker.check(payment))  # False: approval denied
+simulate_approval("approved")
+print(checker.check({"name": "pay", "arguments": {"invoice": 7, "amount": 30}}))  # False
+print(checker.check(payment))  # True: the rejected proposal did not advance history
+simulate_approval("approved")
+print(checker.check(payment))  # False: duplicate invoice, even with fresh approval
+```
+
+In production, record the actual result from a trusted approval tool, not the agent's claim of consent. The duplicate check counts invocations, even if the payment tool reports failure.
+
+## Runtime contract
+
+1. Construct `AgentCChecker(tools, specs)` once with the complete registry and policy. `specs` is one DSL string or an iterable of strings, conjoined. `[]` imposes no policy restrictions. The constructor parses, type-checks, validates enforceability, and checks satisfiability incrementally. A malformed or unregistrable policy is a configuration error; do not retry with an empty policy.
+2. Decode and validate a complete proposal such as `{"name": "pay", "arguments": {"invoice": 7, "amount": 20}}`. Resolve defaults and validate nested application schemas before checking. Do not include an output or a timestamp. Use `{}` for the arguments of an argumentless tool.
+3. Obtain one consistent pre-call snapshot. Compute all policy-relevant observations, including negative results. Protect the snapshot from concurrent changes through execution.
+4. Call `checker.check(event, observations)` exactly once for that proposal. `observations` defaults to `()`. `True` means SAT: the event and its observations are committed. `False` means UNSAT or UNKNOWN: the proposal did not advance history. On rejection or exception, do not execute. There is no dry-run mode.
+5. On success, run the named tool with exactly the checked Python values. Do not coerce, enrich or replace arguments after authorization. An executed tool that reports a failure is still an invocation.
+6. If `event["name"] in checker.required_outputs`, call `checker.add_output_constr(result, len(checker.trace) - 1)` with the actual string result before checking the next proposal. Use the representation the policy expects for both success and failure. If the result is unavailable, stop and reconcile the session. Never substitute an empty string for a missing result.
+7. At actual session termination, require `checker.can_end() == sat` with `from z3 import sat`. A normal conversational turn need not end the session. Do not report a safe end on UNSAT, UNKNOWN, an exception, or a step limit without this check.
+
+`checker.trace` contains committed invocation dictionaries in order, with outputs when recorded. Treat it as read-only. Observations are held in the solver, not in this list. Copying the list alone cannot restore a session. `checker.required_outputs` is a frozenset of tool names referenced by `output(...)`; it is computed once for the whole policy. Record each required invocation's output at its own zero-based index. Repeating the same result at that index is allowed; a conflicting result is rejected.
+
+`checker.soft_reset()` starts a new session with the same tools and policies. `checker.hard_reset()` also clears tools and policies. Neither resets the external environment. Never reset to get around a rejected call or a pending obligation.
+
+## Tool signatures and concrete values
+
+The registry is a mapping from tool names to mappings of required argument names to type strings. It is not a mapping of Python callables. Use identifiers matching `[a-zA-Z_][a-zA-Z0-9_]*` in the DSL. The registered argument names must exactly match the invocation keys, even if a policy mentions only some arguments.
+
+| Registry type (aliases) | Python value |
+| --- | --- |
+| `int` (`integer`) | `int`, not `bool` |
+| `real` (`number`, `float`, `double`) | finite `float` or `int`, not `bool` |
+| `string` (`str`, `text`) | `str` in Z3's supported range, up to U+2FFFF |
+| `bool` (`boolean`) | `bool` |
+| `list` (`array`, `List`, `Array`) | Python list of JSON values; nested dictionaries must have string keys |
+
+Use native values, not their JSON-encoded strings. No standalone object, null or optional argument type is provided. Lists preserve order and distinguish `1`, `1.0` and `true`; dictionary key order does not matter. Reject nonfinite numbers. The application must check domain constraints such as the shape of each passenger in a list.
+
+## Writing policies
+
+An event constraint consists of an event pattern and a predicate, separated by a comma. Each binary temporal operator takes exactly two such pairs. The table uses `A`, `B` for event patterns and `p`, `q` for their predicates.
+
+| Form | Meaning |
+| --- | --- |
+| `forall(A, p)` | Every A must satisfy p. This does not require A to occur. |
+| `exists(A, p)` | At least one A satisfying p must occur before the session ends. |
+| `before(A, p, B, q)` | Each A satisfying p requires some strictly earlier B satisfying q. |
+| `just_before(A, p, B, q)` | That B must be the immediately preceding invocation. |
+| `after(A, p, B, q)` | Each A satisfying p requires some strictly later B satisfying q. |
+| `just_after(A, p, B, q)` | That B must be the next invocation. |
+| `sequence(A, p, B, q)` | At least one A satisfying p followed by a B satisfying q must occur. |
+| `just_sequence(A, p, B, q)` | At least one such adjacent pair must occur. |
+
+Use `~sequence(A, p, B, q)` to forbid a pair in that order. `~before(...)` negates the entire prerequisite rule; it does not forbid the pair. A `before` witness need not be the latest B. Different clauses may choose different witnesses. In particular, requiring A before B and B before C via separate existential pairs does not necessarily bind the same occurrence of B.
+
+### Bindings and expressions
+
+- Use `read(id=x)` to bind the actual `id` argument to `x`. Use `read(id=.*)` to ignore that argument, or `read()` to ignore all arguments in the pattern. Omitted pattern arguments are still required at runtime.
+- Bind each variable once per temporal clause. The second predicate can use bindings from both patterns. Write `before(read(id=x), True, open(id=y), x == y)`, not the same variable in both patterns. Put constants in comparisons, e.g. `forall(pay(amount=x), x > 0)`, not `pay(amount=0)`.
+- `True` and `False` are unconditional predicates. Lowercase `true` and `false` are Boolean values, e.g. `forall(send(verified=v), v == true)`.
+- Boolean operators from tightest to loosest are `~`, `&&`, `||`, `=>`. Use parentheses to clarify scope. `||` between policies means one policy holds for the whole trace; it does not independently select a policy for each invocation.
+- Use `==`, `!=`, `<`, `<=`, `>`, `>=` with compatible operands. Arithmetic supports `+`, `-`, `*`, `/`, `^`. Division requires a nonzero numeric literal divisor. Integer division is not real division. Exponents must be positive integer literals.
+- String operations include `strlen`, `concat`, `contains`, `startswith`, `endswith` and `regex_match`. Use a literal pattern for a full-string match, e.g. `forall(send(code=c), regex_match(c, "[A-Z]{2}[0-9]+"))`. The regex language is a subset, not Python's full `re` syntax.
+- Use trusted policy source. Pass model and user values as data, never as interpolated DSL fragments.
+
+## Historical outputs and current state
+
+A session allows retries after failed logins. Once a login succeeds, no further login is allowed in that session. Each read requires the authenticated user to have access to the document at the time of the request. This example uses an in-memory permission set and a simulated login result.
+
+```python
+from agent_c import AgentCChecker
+
+checker = AgentCChecker(
+    {"login": {"user": "string"}, "read": {"doc": "int"}},
+    """
+    ~sequence(
+        l:login(user=.*), output(l) == "ok",
+        login(user=.*), True
+    ) &&
+    before(
+        read(doc=d), True,
+        l:login(user=u),
+            output(l) == "ok" && bool_from_state(allowed(u, d)) == true
+    )
+    """,
+)
+login = {"name": "login", "arguments": {"user": "alice"}}
+if checker.check(login):
+    result = "ok"  # In production, execute login and use its actual result.
+    if login["name"] in checker.required_outputs:
+        checker.add_output_constr(result, len(checker.trace) - 1)
+
+
+def request_read(doc, permissions):
+    facts = []
+    for previous in checker.trace:
+        if previous["name"] == "login":
+            user = previous["arguments"]["user"]
+            facts.append(("allowed", (user, doc), (user, doc) in permissions))
+    return checker.check({"name": "read", "arguments": {"doc": doc}}, facts)
+
+
+print(checker.check({"name": "login", "arguments": {"user": "bob"}}))  # False: Alice is logged in
+print(request_read(7, set()))            # False
+print(request_read(7, {("alice", 7)}))  # True
+print(request_read(7, set()))            # False: permission was revoked
+```
+
+### What the host must supply
+
+Each observation is `(function_name, argument_tuple, result)`. A one-argument tuple is `(value,)`. State functions take bound variables as arguments and use a typed wrapper: `bool_from_state`, `int_from_state`, `float_from_state`, or `str_from_state`. The checker does not call Python functions or query a database.
+
+Missing observations are unconstrained, not false. Omitting an applicable fact can allow a call that should be rejected. Supply facts for all applicable alternatives and all eligible historical invocations. Keep multiple historical arguments from the same invocation together. For adjacency, consider only the immediately preceding invocation. Do not merge facts using equality that conflates different typed list values. When a result cannot be observed reliably, do not authorize the proposal.
+
+### Where reads are enforceable
+
+The checker normalizes policy-level Boolean expressions so negations apply directly to temporal clauses. In this normal form the following positions can use observations:
+
+| Clause | State, evaluated immediately before the current invocation | Output, from an earlier invocation |
+| --- | --- | --- |
+| `before`, `just_before` | Either predicate, using the same current snapshot | Second predicate only |
+| `forall`, `~exists` | Sole predicate | None |
+| `~sequence`, `~just_sequence` | Second predicate only | First predicate only |
+| All other forms | None | None |
+
+A label belongs to its own event constraint. For example, use `l:login(user=u), output(l) == "ok"`. Do not put `output(l)` in the other event's predicate. State and output reads do not belong in argument patterns. `status(...)` is unsupported.
+
+`checker.past_only` is true when the whole normalized policy is composed of the first three rows using conjunction and disjunction. If any part needs future reasoning, the checker rejects state and output reads anywhere in the policy, including separate rules about unrelated tools. This conservative restriction prevents the solver from relying on unknown future observations. Do not circumvent it by splitting interacting policies across checkers.
+
+## Future obligations and termination
+
+A call can be permitted now because a compliant continuation exists, even though ending now would be invalid. The checker does not schedule the continuation.
+
+```python
+from agent_c import AgentCChecker
+from z3 import sat
+
+checker = AgentCChecker(
+    {"open": {"ticket": "int"}, "close": {"ticket": "int"}},
+    "after(open(ticket=x), True, close(ticket=y), x == y)",
+)
+print(checker.check({"name": "open", "arguments": {"ticket": 42}}))   # True
+print(checker.can_end() == sat)  # False: ticket 42 still needs a close
+print(checker.check({"name": "close", "arguments": {"ticket": 42}}))  # True
+print(checker.can_end() == sat)  # True
+```
+
+`can_end()` is a query, not a finalizing operation. It returns a Z3 result, not a Python Boolean. `unsat` rules out ending now; `unknown` does not establish safety. Enforce the session boundary in the host, including user stops and exhausted budgets. Z3 reasons about symbolic values: a mathematical real satisfying a future condition need not be representable by a Python float. Prefer integer units for exact quantities.
+
+## Diagnostics and testing
+
+- `from agent_c import AgentCTypeError`: check syntax, argument names, bindings, and operand types.
+- `from agent_c.exceptions import NotEnforceableSpecError`: inspect the indicated clause, observation timing, and whether another rule requires future reasoning. This exception subclasses `ValueError`.
+- `ValueError` may also indicate an unsupported signature, unsuccessful solver registration, malformed invocation or observation, or missing/conflicting output. Do not mistake an invalid request for an ordinary policy rejection.
+- If debugging parsing separately, `AgentCSpecParser().parse_spec(text, tools)` from `agent_c.parsers` returns an AST for a nonempty policy. Omitting `tools` skips registry validation. Construct the checker with all rules to verify enforceability and registration.
+
+From the repository root, run `python -m unittest discover -s src/tests/checker -b`. See `src/tests/checker/test_policy_examples.py`, `test_temporal.py`, `test_observations.py`, and `test_enforceability.py` for worked cases. Test wrong identifiers and changed state, not just a missing prerequisite. Check that rejected proposals leave the trace unchanged.
+
+The τ² reference application is separate from the installed package. Its `benchmarks/tau2-bench/src/tau2/agent/agentc.py` implements model dispatch, retries, state projections and output registration. API-backed models use `openai/` or `bedrock/` prefixes; native Qwen generation uses the constrained decoder. Both paths check complete proposals before execution. With benchmark dependencies installed, run `python -m unittest discover -s src/tests/benchmarks/tau2 -b` for offline integration tests. These do not verify live inference.

@@ -1,0 +1,6 @@
+# Run from the Agent-C repository root: python -m pip install -r benchmarks/tau2-bench/requirements.txt
+-e .
+-e benchmarks/tau2-bench
+-e src/crane
+-e src/crane/syncode
+-e src/crane/src/itergen/iter_syncode
